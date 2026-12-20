@@ -7,6 +7,57 @@
 #include <stdexcept>
 
 using namespace std;
+class ShellError : public runtime_error {
+public:
+    ShellError(const string& message) : runtime_error(message) {}
+};
+class Node {
+public:
+    virtual ~Node() {}
+    virtual bool isDirectory() const = 0;
+    virtual int getSize() const = 0;
+};
+
+class File : public Node {
+private:
+    string content;
+public:
+    File(const string& text = "") : content(text) {}
+    bool isDirectory() const { return false; }
+    int getSize() const { return (int)content.size(); }
+    string getContent() const { return content; }
+    void setContent(const string& text) { content = text; }
+};
+
+class Directory : public Node {
+private:
+    map<string, Node*> children;
+    Directory* parent;
+public:
+    Directory(Directory* p = NULL) : parent(p) {}
+    ~Directory() {
+        map<string, Node*>::iterator it;
+        for (it = children.begin(); it != children.end(); ++it) delete it->second;
+    }
+    bool isDirectory() const { return true; }
+    int getSize() const { return 4096; }
+    Directory* getParent() const { return parent; }
+    void setParent(Directory* p) { parent = p; }
+    map<string, Node*>& getChildren() { return children; }
+    const map<string, Node*>& getChildren() const { return children; }
+    Node* get(const string& name) const {
+        map<string, Node*>::const_iterator it = children.find(name);
+        if (it == children.end()) return NULL;
+        return it->second;
+    }
+};
+
+struct Resolved {
+    Node* node;
+    Directory* parent;
+    string name;
+    Resolved() : node(NULL), parent(NULL) {}
+};
 class FileSystem {
 private:
     Directory* root;
