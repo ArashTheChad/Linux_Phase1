@@ -128,6 +128,62 @@ public:
         Directory* var = makeDirectory(root, "var"); makeDirectory(var, "log");
         current = home;
     }
+    ~FileSystem() { delete root; }
+    Directory* getCurrent() const { return current; }
+    Directory* getHome() const { return home; }
+    void setCurrent(Directory* d) { current = d; }
+    Directory* getRoot() const { return root; }
+
+    Resolved resolve(const string& rawPath) const {
+        string path = expandHome(rawPath);
+        Directory* dir = (!path.empty() && path[0] == '/') ? root : current;
+        vector<string> parts = split(path);
+        Resolved result;
+        if (parts.empty()) { result.node = dir; return result; }
+        for (size_t i = 0; i < parts.size(); ++i) {
+            string part = parts[i];
+            if (part == ".") continue;
+            if (part == "..") { if (dir->getParent() != NULL) dir = dir->getParent(); continue; }
+            map<string, Node*>::const_iterator it = dir->getChildren().find(part);
+            if (it == dir->getChildren().end()) throw ShellError("No such file or directory");
+            if (i == parts.size() - 1) {
+                result.node = it->second; result.parent = dir; result.name = part; return result;
+            }
+            if (!it->second->isDirectory()) throw ShellError("Not a directory");
+            dir = (Directory*)it->second;
+        }
+        result.node = dir;
+        return result;
+    }
+    Resolved resolveParent(const string& rawPath) const {
+        string path = expandHome(rawPath);
+        size_t slash = path.find_last_of('/');
+        string parentPath, name;
+        if (slash == string::npos) { parentPath = "."; name = path; }
+        else {
+            parentPath = (slash == 0) ? "/" : path.substr(0, slash);
+            name = path.substr(slash + 1);
+        }
+        if (name.empty() || name == "." || name == "..") throw ShellError("Invalid argument");
+        Resolved p = resolve(parentPath);
+        if (!p.node->isDirectory()) throw ShellError("Not a directory");
+        Resolved r; r.parent = (Directory*)p.node; r.name = name; return r;
+    }
+    string pwd() const {
+        if (current == root) return "/";
+        vector<string> names;
+        Directory* d = current;
+        while (d != root) { names.push_back(directoryName(d)); d = d->getParent(); }
+        string result;
+        for (int i = (int)names.size() - 1; i >= 0; --i) result += "/" + names[i];
+        return result;
+    }
+    string promptPath() const {
+        string path = pwd();
+        if (current == home) return "~";
+        if (path.find("/home/ali/") == 0) return "~" + path.substr(9);
+        return path;
+    }
 class Command {
 public:
     virtual ~Command() {}
@@ -211,6 +267,7 @@ public:
     }
     string help() const { return "ls - list directory contents"; }
 };
+
 class FileCommand : public Command {
 public:
     void execute(FileSystem& fs, const vector<string>& a, istream&, ostream& out) {
@@ -370,6 +427,54 @@ public:
         for (size_t i = 0; i < history->size(); ++i) out << setw(4) << i + 1 << "  " << (*history)[i] << '\n';
     }
     string help() const { return "history - show commands"; }
+
+class Shell {
+private:
+    FileSystem fs;
+    map<string, Command*> commands;
+    vector<string> history;
+    bool running;
+
+    vector<string> tokenize(const string& line) {
+        vector<string> words; string word; stringstream stream(line);
+        while (stream >> word) words.push_back(word);
+        return words;
+    }
+public:
+    Shell() : running(true) {
+        commands["pwd"] = new PwdCommand();
+        commands["cd"] = new CdCommand();
+        commands["ls"] = new LsCommand();
+        commands["file"] = new FileCommand();
+        commands["mv"] = new MvCommand();
+        commands["nano"] = new NanoCommand();
+        commands["exit"] = new ExitCommand(&running);
+        commands["help"] = new HelpCommand(&commands);
+        commands["history"] = new HistoryCommand(&history);
+    }
+    ~Shell() {
+        map<string, Command*>::iterator it;
+        for (it = commands.begin(); it != commands.end(); ++it) delete it->second;
+    }
+    void run(istream& in, ostream& out, ostream& err) {
+        string line;
+        while (running) {
+            out << "ali@linux-sim:" << fs.promptPath() << "$ " << flush;
+            if (!getline(in, line)) break;
+            vector<string> words = tokenize(line);
+            if (words.empty()) continue;
+            history.push_back(line);
+            string name = words[0]; words.erase(words.begin());
+            map<string, Command*>::iterator it = commands.find(name);
+            if (it == commands.end()) { err << "bash: " << name << ": command not found\n"; continue; }
+            try {
+                words = expandWildcards(fs, words);
+                it->second->execute(fs, words, in, out);
+            } catch (const ShellError& e) { err << e.what() << '\n'; }
+            catch (const exception& e) { err << "internal error: " << e.what() << '\n'; }
+        }
+    }
+
 };
 int main() {
     //Shell shell;
