@@ -211,8 +211,168 @@ public:
     }
     string help() const { return "ls - list directory contents"; }
 };
+class FileCommand : public Command {
+public:
+    void execute(FileSystem& fs, const vector<string>& a, istream&, ostream& out) {
+        if (a.empty()) throw ShellError("file: missing operand");
+        vector<string> lines;
+        for (size_t i = 0; i < a.size(); ++i) {
+            try {
+                Resolved r = fs.resolve(a[i]);
+                string type;
+                if (r.node->isDirectory()) type = "directory";
+                else if (r.node->getSize() == 0) type = "empty";
+                else if ((r.name.size() >= 4 && r.name.substr(r.name.size()-4) == ".cpp") || (r.name.size() >= 2 && r.name.substr(r.name.size()-2) == ".h")) type = "C++ source, ASCII text";
+                else type = "ASCII text";
+                lines.push_back(a[i] + ": " + type);
+            } catch (const ShellError& e) {
+                if (string(e.what()) == "Not a directory") throw ShellError("file: cannot open '" + a[i] + "' (Not a directory)");
+                throw ShellError("file: cannot open '" + a[i] + "' (No such file or directory)");
+            }
+        }
+        for (size_t i = 0; i < lines.size(); ++i) out << lines[i] << '\n';
+    }
+    string help() const { return "file - determine file type"; }
+};
+class NanoCommand : public Command {
+public:
+    void execute(FileSystem& fs, const vector<string>& a, istream& in, ostream& out) {
+        if (a.empty()) throw ShellError("nano: missing file operand");
+        if (a.size() > 1) throw ShellError("nano: too many arguments");
+        Resolved r; bool exists = false; string content;
+        try {
+            r = fs.resolve(a[0]); exists = true;
+            if (r.node->isDirectory()) throw ShellError("nano: " + a[0] + ": Is a directory");
+            content = ((File*)r.node)->getContent();
+        } catch (const ShellError& e) {
+            string m = e.what();
+            if (m.find("nano:") == 0) throw;
+            if (m == "Not a directory") throw ShellError("nano: " + a[0] + ": Not a directory");
+            try { r = fs.resolveParent(a[0]); }
+            catch (const ShellError& pe) {
+                if (string(pe.what()) == "Not a directory") throw ShellError("nano: " + a[0] + ": Not a directory");
+                throw ShellError("nano: " + a[0] + ": No such file or directory");
+            }
+        }
+        string line;
+        bool save = false;
+        while (getline(in, line)) {
+            if (line == ":q") return;
+            if (line == ":wq") { save = true; break; }
+            content += line + "\n";
+        }
+        if (!save) return;
+        if (exists) ((File*)r.node)->setContent(content);
+        else r.parent->getChildren()[r.name] = new File(content);
+        out << "[nano] saved '" << a[0] << "' (" << content.size() << " bytes)\n";
+    }
+    string help() const { return "nano - create or edit a text file"; }
+};
+class ExitCommand : public Command {
+private: bool* running;
+public:
+    ExitCommand(bool* r) : running(r) {}
+    void execute(FileSystem&, const vector<string>& a, istream&, ostream&) {
+        if (!a.empty()) throw ShellError("exit: too many arguments");
+        *running = false;
+    }
+    string help() const { return "exit - leave the simulator"; }
+};
+string quoteText(const string& s) { return "'" + s + "'"; }
+class MvCommand : public Command {
+public:
+    void execute(FileSystem& fs, const vector<string>& args, istream& in, ostream& out) {
+        bool interactive = false, noClobber = false, verbose = false;
+        vector<string> paths;
+        for (size_t i = 0; i < args.size(); ++i) {
+            if (args[i].size() > 1 && args[i][0] == '-') {
+                for (size_t j = 1; j < args[i].size(); ++j) {
+                    char c = args[i][j];
+                    if (c == 'i') { interactive = true; noClobber = false; }
+                    else if (c == 'f') { interactive = false; noClobber = false; }
+                    else if (c == 'n') { interactive = false; noClobber = true; }
+                    else if (c == 'v') verbose = true;
+                    else throw ShellError(string("mv: invalid option -- '") + c + "'");
+                }
+            } else paths.push_back(args[i]);
+        }
+        if (paths.empty()) throw ShellError("mv: missing file operand");
+        if (paths.size() == 1) throw ShellError("mv: missing destination file operand after " + quoteText(paths[0]));
+        string destination = paths[paths.size()-1];
+        Resolved destResolved; bool destIsDirectory = false;
+        try { destResolved = fs.resolve(destination); destIsDirectory = destResolved.node->isDirectory(); } catch (...) {}
+        if (paths.size() > 2 && !destIsDirectory) throw ShellError("mv: target '" + destination + "' is not a directory");
+        for (size_t i = 0; i + 1 < paths.size(); ++i) {
+            string source = paths[i];
+            Resolved src;
+            try { src = fs.resolve(source); }
+            catch (const ShellError& e) {
+                string m = e.what();
+                if (m == "Not a directory") throw ShellError("mv: cannot stat '" + source + "': Not a directory");
+                throw ShellError("mv: cannot stat '" + source + "': No such file or directory");
+            }
+            if (src.parent == NULL || src.node == fs.getRoot() || src.name == "." || src.name == "..")
+                throw ShellError("mv: cannot move '" + source + "' to '" + destination + "': Device or resource busy");
+            Directory* targetParent = NULL; string targetName; string targetPath;
+            if (destIsDirectory) {
+                targetParent = (Directory*)destResolved.node; targetName = src.name;
+                targetPath = destination;
+                if (targetPath != "/" && targetPath[targetPath.size()-1] == '/') targetPath.erase(targetPath.size()-1);
+                targetPath += (targetPath == "/" ? "" : "/") + targetName;
+            } else {
+                try { Resolved p = fs.resolveParent(destination); targetParent = p.parent; targetName = p.name; }
+                catch (const ShellError& e) {
+                    if (string(e.what()) == "Not a directory") throw ShellError("mv: cannot move '" + source + "' to '" + destination + "': Not a directory");
+                    throw ShellError("mv: cannot move '" + source + "' to '" + destination + "': No such file or directory");
+                }
+                targetPath = destination;
+            }
+            if (src.node == targetParent->get(targetName)) throw ShellError("mv: '" + source + "' and '" + targetPath + "' are the same file");
+            if (src.node->isDirectory()) {
+                Directory* moving = (Directory*)src.node;
+                Directory* p = targetParent;
+                while (p != NULL) { if (p == moving) throw ShellError("mv: cannot move '" + source + "' to a subdirectory of itself, '" + targetPath + "'"); p = p->getParent(); }
+            }
+            Node* existing = targetParent->get(targetName);
+            if (existing != NULL) {
+                if (src.node->isDirectory() && !existing->isDirectory()) throw ShellError("mv: cannot overwrite non-directory '" + targetPath + "' with directory '" + source + "'");
+                if (!src.node->isDirectory() && existing->isDirectory()) throw ShellError("mv: cannot overwrite directory '" + targetPath + "' with non-directory");
+                if (src.node->isDirectory() && existing->isDirectory()) throw ShellError("mv: cannot move '" + source + "' to '" + targetPath + "': Directory not empty");
+                if (noClobber) continue;
+                if (interactive) { out << "mv: overwrite '" << targetPath << "'? "; string answer; if (!getline(in, answer) || answer.empty() || (answer[0] != 'y' && answer[0] != 'Y')) continue; }
+                delete existing;
+            }
+            src.parent->getChildren().erase(src.name);
+            targetParent->getChildren()[targetName] = src.node;
+            if (src.node->isDirectory()) ((Directory*)src.node)->setParent(targetParent);
+            if (verbose) out << "renamed '" << source << "' -> '" << targetPath << "'\n";
+        }
+    }
+    string help() const { return "mv - move or rename files"; }
+};
+class HelpCommand : public Command {
+private: map<string, Command*>* commands;
+public:
+    HelpCommand(map<string, Command*>* c) : commands(c) {}
+    void execute(FileSystem&, const vector<string>& a, istream&, ostream& out) {
+        if (!a.empty()) throw ShellError("help: too many arguments");
+        map<string, Command*>::const_iterator it;
+        for (it = commands->begin(); it != commands->end(); ++it) out << it->second->help() << '\n';
+    }
+    string help() const { return "help - show available commands"; }
+};
+class HistoryCommand : public Command {
+private: vector<string>* history;
+public:
+    HistoryCommand(vector<string>* h) : history(h) {}
+    void execute(FileSystem&, const vector<string>& a, istream&, ostream& out) {
+        if (!a.empty()) throw ShellError("history: too many arguments");
+        for (size_t i = 0; i < history->size(); ++i) out << setw(4) << i + 1 << "  " << (*history)[i] << '\n';
+    }
+    string help() const { return "history - show commands"; }
+};
 int main() {
-    Shell shell;
-    shell.run(cin, cout, cerr);
-    return 0;
+    //Shell shell;
+    //shell.run(cin, cout, cerr);
+    //return 0;
 }
