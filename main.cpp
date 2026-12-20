@@ -128,6 +128,89 @@ public:
         Directory* var = makeDirectory(root, "var"); makeDirectory(var, "log");
         current = home;
     }
+class Command {
+public:
+    virtual ~Command() {}
+    virtual void execute(FileSystem&, const vector<string>&, istream&, ostream&) = 0;
+    virtual string help() const = 0;
+};
+
+class PwdCommand : public Command {
+public:
+    void execute(FileSystem& fs, const vector<string>& a, istream&, ostream& out) {
+        if (!a.empty()) throw ShellError("pwd: too many arguments");
+        out << fs.pwd() << '\n';
+    }
+    string help() const { return "pwd - print working directory"; }
+};
+class CdCommand : public Command {
+public:
+    void execute(FileSystem& fs, const vector<string>& a, istream&, ostream&) {
+        if (a.size() > 1) throw ShellError("cd: too many arguments");
+        if (a.empty() || a[0] == "~") { fs.setCurrent(fs.getHome()); return; }
+        try {
+            Resolved r = fs.resolve(a[0]);
+            if (!r.node->isDirectory()) throw ShellError("cd: " + a[0] + ": Not a directory");
+            fs.setCurrent((Directory*)r.node);
+        } catch (const ShellError& e) {
+            string m = e.what();
+            if (m.find("cd:") == 0) throw;
+            if (m == "Not a directory") throw ShellError("cd: " + a[0] + ": Not a directory");
+            throw ShellError("cd: " + a[0] + ": No such file or directory");
+        }
+    }
+    string help() const { return "cd - change directory"; }
+};
+class LsCommand : public Command {
+public:
+    void execute(FileSystem& fs, const vector<string>& args, istream&, ostream& out) {
+        bool longFormat = false, all = false;
+        vector<string> paths;
+        for (size_t i = 0; i < args.size(); ++i) {
+            if (args[i].size() > 1 && args[i][0] == '-') {
+                for (size_t j = 1; j < args[i].size(); ++j) {
+                    if (args[i][j] == 'l') longFormat = true;
+                    else if (args[i][j] == 'a') all = true;
+                    else throw ShellError(string("ls: invalid option -- '") + args[i][j] + "'");
+                }
+            } else paths.push_back(args[i]);
+        }
+        if (paths.empty()) paths.push_back(".");
+        vector<Resolved> files, dirs;
+        vector<string> fileNames, dirNames;
+        for (size_t i = 0; i < paths.size(); ++i) {
+            try {
+                Resolved r = fs.resolve(paths[i]);
+                if (r.node->isDirectory()) { dirs.push_back(r); dirNames.push_back(paths[i]); }
+                else { files.push_back(r); fileNames.push_back(paths[i]); }
+            } catch (const ShellError& e) {
+                string m = e.what();
+                if (m == "Not a directory") throw ShellError("ls: cannot access '" + paths[i] + "': Not a directory");
+                throw ShellError("ls: cannot access '" + paths[i] + "': No such file or directory");
+            }
+        }
+        for (size_t i = 0; i < files.size(); ++i) {
+            Node* n = files[i].node;
+            if (longFormat) out << "- " << setw(6) << n->getSize() << " " << fileNames[i] << '\n';
+            else out << fileNames[i] << '\n';
+        }
+        for (size_t i = 0; i < dirs.size(); ++i) {
+            if (paths.size() > 1) { if (!files.empty() || i > 0) out << '\n'; out << dirNames[i] << ":\n"; }
+            Directory* d = (Directory*)dirs[i].node;
+            if (all) {
+                if (longFormat) out << "d " << setw(6) << 4096 << " .\n" << "d " << setw(6) << 4096 << " ..\n";
+                else out << ".\n..\n";
+            }
+            map<string, Node*>::const_iterator it;
+            for (it = d->getChildren().begin(); it != d->getChildren().end(); ++it) {
+                if (!all && !it->first.empty() && it->first[0] == '.') continue;
+                if (longFormat) out << (it->second->isDirectory() ? 'd' : '-') << " " << setw(6) << it->second->getSize() << " " << it->first << '\n';
+                else out << it->first << '\n';
+            }
+        }
+    }
+    string help() const { return "ls - list directory contents"; }
+};
 int main() {
     Shell shell;
     shell.run(cin, cout, cerr);
