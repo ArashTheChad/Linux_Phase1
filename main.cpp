@@ -128,6 +128,63 @@ public:
         Directory* var = makeDirectory(root, "var"); makeDirectory(var, "log");
         current = home;
     }
+    ~FileSystem() { delete root; }
+    Directory* getCurrent() const { return current; }
+    Directory* getHome() const { return home; }
+    void setCurrent(Directory* d) { current = d; }
+    Directory* getRoot() const { return root; }
+
+    Resolved resolve(const string& rawPath) const {
+        string path = expandHome(rawPath);
+        Directory* dir = (!path.empty() && path[0] == '/') ? root : current;
+        vector<string> parts = split(path);
+        Resolved result;
+        if (parts.empty()) { result.node = dir; return result; }
+        for (size_t i = 0; i < parts.size(); ++i) {
+            string part = parts[i];
+            if (part == ".") continue;
+            if (part == "..") { if (dir->getParent() != NULL) dir = dir->getParent(); continue; }
+            map<string, Node*>::const_iterator it = dir->getChildren().find(part);
+            if (it == dir->getChildren().end()) throw ShellError("No such file or directory");
+            if (i == parts.size() - 1) {
+                result.node = it->second; result.parent = dir; result.name = part; return result;
+            }
+            if (!it->second->isDirectory()) throw ShellError("Not a directory");
+            dir = (Directory*)it->second;
+        }
+        result.node = dir;
+        return result;
+    }
+    Resolved resolveParent(const string& rawPath) const {
+        string path = expandHome(rawPath);
+        size_t slash = path.find_last_of('/');
+        string parentPath, name;
+        if (slash == string::npos) { parentPath = "."; name = path; }
+        else {
+            parentPath = (slash == 0) ? "/" : path.substr(0, slash);
+            name = path.substr(slash + 1);
+        }
+        if (name.empty() || name == "." || name == "..") throw ShellError("Invalid argument");
+        Resolved p = resolve(parentPath);
+        if (!p.node->isDirectory()) throw ShellError("Not a directory");
+        Resolved r; r.parent = (Directory*)p.node; r.name = name; return r;
+    }
+    string pwd() const {
+        if (current == root) return "/";
+        vector<string> names;
+        Directory* d = current;
+        while (d != root) { names.push_back(directoryName(d)); d = d->getParent(); }
+        string result;
+        for (int i = (int)names.size() - 1; i >= 0; --i) result += "/" + names[i];
+        return result;
+    }
+    string promptPath() const {
+        string path = pwd();
+        if (current == home) return "~";
+        if (path.find("/home/ali/") == 0) return "~" + path.substr(9);
+        return path;
+    }
+};
 int main() {
     Shell shell;
     shell.run(cin, cout, cerr);
