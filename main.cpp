@@ -211,6 +211,53 @@ public:
     }
     string help() const { return "ls - list directory contents"; }
 };
+class Shell {
+private:
+    FileSystem fs;
+    map<string, Command*> commands;
+    vector<string> history;
+    bool running;
+
+    vector<string> tokenize(const string& line) {
+        vector<string> words; string word; stringstream stream(line);
+        while (stream >> word) words.push_back(word);
+        return words;
+    }
+public:
+    Shell() : running(true) {
+        commands["pwd"] = new PwdCommand();
+        commands["cd"] = new CdCommand();
+        commands["ls"] = new LsCommand();
+        commands["file"] = new FileCommand();
+        commands["mv"] = new MvCommand();
+        commands["nano"] = new NanoCommand();
+        commands["exit"] = new ExitCommand(&running);
+        commands["help"] = new HelpCommand(&commands);
+        commands["history"] = new HistoryCommand(&history);
+    }
+    ~Shell() {
+        map<string, Command*>::iterator it;
+        for (it = commands.begin(); it != commands.end(); ++it) delete it->second;
+    }
+    void run(istream& in, ostream& out, ostream& err) {
+        string line;
+        while (running) {
+            out << "ali@linux-sim:" << fs.promptPath() << "$ " << flush;
+            if (!getline(in, line)) break;
+            vector<string> words = tokenize(line);
+            if (words.empty()) continue;
+            history.push_back(line);
+            string name = words[0]; words.erase(words.begin());
+            map<string, Command*>::iterator it = commands.find(name);
+            if (it == commands.end()) { err << "bash: " << name << ": command not found\n"; continue; }
+            try {
+                words = expandWildcards(fs, words);
+                it->second->execute(fs, words, in, out);
+            } catch (const ShellError& e) { err << e.what() << '\n'; }
+            catch (const exception& e) { err << "internal error: " << e.what() << '\n'; }
+        }
+    }
+};
 int main() {
     Shell shell;
     shell.run(cin, cout, cerr);
