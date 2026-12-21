@@ -7,10 +7,13 @@
 #include <stdexcept>
 
 using namespace std;
+
 class ShellError : public runtime_error {
 public:
     ShellError(const string& message) : runtime_error(message) {}
 };
+
+// -------------------- Virtual filesystem --------------------
 class Node {
 public:
     virtual ~Node() {}
@@ -58,6 +61,7 @@ struct Resolved {
     string name;
     Resolved() : node(NULL), parent(NULL) {}
 };
+
 class FileSystem {
 private:
     Directory* root;
@@ -128,55 +132,6 @@ public:
         Directory* var = makeDirectory(root, "var"); makeDirectory(var, "log");
         current = home;
     }
-bool hasWildcard(const string& text) {
-    return text.find('*') != string::npos || text.find('?') != string::npos || text.find('[') != string::npos;
-}
-bool wildcardMatch(const string& pattern, const string& value, size_t p, size_t v) {
-    if (p == pattern.size()) return v == value.size();
-    if (pattern[p] == '*') {
-        if (wildcardMatch(pattern, value, p + 1, v)) return true;
-        return v < value.size() && wildcardMatch(pattern, value, p, v + 1);
-    }
-    if (v == value.size()) return false;
-    if (pattern[p] == '?') return wildcardMatch(pattern, value, p + 1, v + 1);
-    if (pattern[p] == '[') {
-        size_t end = pattern.find(']', p + 1);
-        if (end != string::npos) {
-            string chars = pattern.substr(p + 1, end - p - 1);
-            bool negate = !chars.empty() && chars[0] == '!';
-            if (negate) chars = chars.substr(1);
-            bool found = chars.find(value[v]) != string::npos;
-            if (found != negate) return wildcardMatch(pattern, value, end + 1, v + 1);
-            return false;
-        }
-    }
-    return pattern[p] == value[v] && wildcardMatch(pattern, value, p + 1, v + 1);
-}
-vector<string> expandWildcards(FileSystem& fs, const vector<string>& args) {
-    vector<string> result;
-    for (size_t i = 0; i < args.size(); ++i) {
-        string arg = args[i];
-        if (!hasWildcard(arg)) { result.push_back(arg); continue; }
-        size_t slash = arg.find_last_of('/');
-        string dirPath = slash == string::npos ? "." : (slash == 0 ? "/" : arg.substr(0, slash));
-        string pattern = slash == string::npos ? arg : arg.substr(slash + 1);
-        // A wildcard is supported only in the last path component.
-        try {
-            Resolved d = fs.resolve(dirPath);
-            if (!d.node->isDirectory()) { result.push_back(arg); continue; }
-            Directory* directory = (Directory*)d.node;
-            vector<string> matches;
-            map<string, Node*>::const_iterator it;
-            for (it = directory->getChildren().begin(); it != directory->getChildren().end(); ++it) {
-                if (!it->first.empty() && it->first[0] == '.' && (pattern.empty() || pattern[0] != '.')) continue;
-                if (wildcardMatch(pattern, it->first, 0, 0)) matches.push_back(it->first);
-            }
-            if (matches.empty()) result.push_back(arg);
-            else for (size_t j = 0; j < matches.size(); ++j) result.push_back(slash == string::npos ? matches[j] : dirPath + "/" + matches[j]);
-        } catch (...) { result.push_back(arg); }
-    }
-    return result;
-}
     ~FileSystem() { delete root; }
     Directory* getCurrent() const { return current; }
     Directory* getHome() const { return home; }
@@ -233,6 +188,60 @@ vector<string> expandWildcards(FileSystem& fs, const vector<string>& args) {
         if (path.find("/home/ali/") == 0) return "~" + path.substr(9);
         return path;
     }
+};
+
+// -------------------- Wildcards --------------------
+bool hasWildcard(const string& text) {
+    return text.find('*') != string::npos || text.find('?') != string::npos || text.find('[') != string::npos;
+}
+bool wildcardMatch(const string& pattern, const string& value, size_t p, size_t v) {
+    if (p == pattern.size()) return v == value.size();
+    if (pattern[p] == '*') {
+        if (wildcardMatch(pattern, value, p + 1, v)) return true;
+        return v < value.size() && wildcardMatch(pattern, value, p, v + 1);
+    }
+    if (v == value.size()) return false;
+    if (pattern[p] == '?') return wildcardMatch(pattern, value, p + 1, v + 1);
+    if (pattern[p] == '[') {
+        size_t end = pattern.find(']', p + 1);
+        if (end != string::npos) {
+            string chars = pattern.substr(p + 1, end - p - 1);
+            bool negate = !chars.empty() && chars[0] == '!';
+            if (negate) chars = chars.substr(1);
+            bool found = chars.find(value[v]) != string::npos;
+            if (found != negate) return wildcardMatch(pattern, value, end + 1, v + 1);
+            return false;
+        }
+    }
+    return pattern[p] == value[v] && wildcardMatch(pattern, value, p + 1, v + 1);
+}
+vector<string> expandWildcards(FileSystem& fs, const vector<string>& args) {
+    vector<string> result;
+    for (size_t i = 0; i < args.size(); ++i) {
+        string arg = args[i];
+        if (!hasWildcard(arg)) { result.push_back(arg); continue; }
+        size_t slash = arg.find_last_of('/');
+        string dirPath = slash == string::npos ? "." : (slash == 0 ? "/" : arg.substr(0, slash));
+        string pattern = slash == string::npos ? arg : arg.substr(slash + 1);
+        // A wildcard is supported only in the last path component.
+        try {
+            Resolved d = fs.resolve(dirPath);
+            if (!d.node->isDirectory()) { result.push_back(arg); continue; }
+            Directory* directory = (Directory*)d.node;
+            vector<string> matches;
+            map<string, Node*>::const_iterator it;
+            for (it = directory->getChildren().begin(); it != directory->getChildren().end(); ++it) {
+                if (!it->first.empty() && it->first[0] == '.' && (pattern.empty() || pattern[0] != '.')) continue;
+                if (wildcardMatch(pattern, it->first, 0, 0)) matches.push_back(it->first);
+            }
+            if (matches.empty()) result.push_back(arg);
+            else for (size_t j = 0; j < matches.size(); ++j) result.push_back(slash == string::npos ? matches[j] : dirPath + "/" + matches[j]);
+        } catch (...) { result.push_back(arg); }
+    }
+    return result;
+}
+
+// -------------------- Commands --------------------
 class Command {
 public:
     virtual ~Command() {}
@@ -316,7 +325,6 @@ public:
     }
     string help() const { return "ls - list directory contents"; }
 };
-
 class FileCommand : public Command {
 public:
     void execute(FileSystem& fs, const vector<string>& a, istream&, ostream& out) {
@@ -476,7 +484,9 @@ public:
         for (size_t i = 0; i < history->size(); ++i) out << setw(4) << i + 1 << "  " << (*history)[i] << '\n';
     }
     string help() const { return "history - show commands"; }
+};
 
+// -------------------- Shell --------------------
 class Shell {
 private:
     FileSystem fs;
@@ -523,10 +533,10 @@ public:
             catch (const exception& e) { err << "internal error: " << e.what() << '\n'; }
         }
     }
-
 };
+
 int main() {
-    //Shell shell;
-    //shell.run(cin, cout, cerr);
-    //return 0;
+    Shell shell;
+    shell.run(cin, cout, cerr);
+    return 0;
 }
